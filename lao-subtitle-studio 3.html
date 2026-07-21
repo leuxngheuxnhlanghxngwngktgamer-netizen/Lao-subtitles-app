@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="lo">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ໃສ່ subtitle Lao — Lao Subtitle Studio</title>
+<meta name="description" content="AI ຖອດສຽງ + ແປພາສາ + ຝັງຊັບໄຕເທິນລາວອັດຕະໂນມັດ ສຳລັບວິດີໂອ TikTok — ທຳງານທັງໝົດໃນບຣາວເຊີ" />
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Lao:wght@400;500;600;700;800&family=Special+Elite&display=swap" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  html, body { height: 100%; margin: 0; }
+  * { font-family: 'Noto Sans Lao', sans-serif; }
+  .font-stamp { font-family: 'Special Elite', monospace !important; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .animate-spin { animation: spin 1s linear infinite; }
+  button { cursor: pointer; }
+  #logBox::-webkit-scrollbar { width: 6px; }
+  #logBox::-webkit-scrollbar-thumb { background: rgba(44,26,14,0.25); border-radius: 4px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="module">
+import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3";
+
+// Run fully client-side: never try to read local models, always fetch from HF hub CDN.
+env.allowLocalModels = false;
+
+/* ---------------- Icon set (minimal inline SVG, lucide-style) ---------------- */
+const ICONS = {
+  upload: (s=20) => `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
+  download: (s=14) => `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+  check: (s=14) => `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.801 10A10 10 0 1 1 17 3.335"/><path d="m9 11 3 3L22 4"/></svg>`,
+  loader: (s=14) => `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="animate-spin"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`,
+  film: (s=22) => `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg>`,
+  refresh: (s=13) => `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>`,
+  alert: (s=32) => `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+};
+
+/* ---------------- State ---------------- */
+let state = {
+  phase: "idle",       // idle | running | done | error
+  videoName: null,
+  wordCount: 3,
+  logLines: [],
+  progress: 0,
+  outputUrl: null,
+  outputSize: null,
+  outputName: null,
+  cueCount: 0,
+  errorMsg: null,
+  browserOk: !!(window.MediaRecorder && HTMLCanvasElement.prototype.captureStream),
+};
+
+/* ---------------- Helpers ---------------- */
+function washiTape(color, angle, styleStr) {
+  return `<div class="absolute pointer-events-none" style="height:12px;opacity:0.72;background:${color};transform:rotate(${angle}deg);${styleStr}"></div>`;
+}
+
+function detectScript(text) {
+  const laoRe = /[\u0E80-\u0EFF]/;
+  const thaiRe = /[\u0E00-\u0E7F]/;
+  if (laoRe.test(text)) return "lo";
+  if (thaiRe.test(text)) return "th";
+  return "other";
+}
+
+/* Some file pickers (especially on iOS/iPadOS depending on source app) hand back a File
+   whose .type is empty or wrong. If the resulting blob: URL has no/incorrect MIME type,
+   <video> will reject it outright with SRC_NOT_SUPPORTED even though the bytes are fine.
+   Rebuild the Blob with an explicit, correct-as-possible MIME type before creating the URL. */
+function toTypedObjectUrl(file) {
+  const extMap = {
+    mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime",
+    webm: "video/webm", avi: "video/x-msvideo", mkv: "video/x-matroska",
+    "3gp": "video/3gpp",
+  };
+  let mime = file.type;
+  if (!mime || mime === "application/octet-stream") {
+    const ext = (file.name.split(".").pop() || "").toLowerCase();
+    mime = extMap[ext] || "video/mp4";
+  }
+  const blob = mime === file.type ? file : new Blob([file], { type: mime });
+  return { url: URL.createObjectURL(blob), mime };
+}
+
+function log(msg) {
+  state.logLines.push(msg);
+  const box = document.getElementById("logBox");
+  if (box) {
+    const line = document.createElement("div");
+    line.className = "text-[11px] leading-relaxed opacity-80 font-stamp";
+    line.style.color = "#2c1a0e";
+    line.textContent = msg;
+    box.appendChild(line);
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
+function logProgress(msg) {
+  const box = document.getElementById("logBox");
+  if (box && box.lastChild && box.lastChild.dataset && box.lastChild.dataset.progress === "1") {
+    box.lastChild.textContent = msg;
+  } else {
+    const line = document.createElement("div");
+    line.className = "text-[11px] leading-relaxed opacity-80 font-stamp";
+    line.style.color = "#2c1a0e";
+    if (box) line.dataset.progress = "1";
+    line.textContent = msg;
+    if (box) { box.appendChild(line); box.scrollTop = box.scrollHeight; }
+  }
+}
+
+function setProgress(pct) {
+  state.progress = Math.max(0, Math.min(100, Math.round(pct)));
+  const bar = document.getElementById("progressBar");
+  const label = document.getElementById("progressLabel");
+  if (bar) bar.style.width = state.progress + "%";
+  if (label) label.textContent = state.progress + "%";
+}
+
+/* ---------------- Audio extraction (mono 16kHz, required by Whisper) ----------------
+   Uses the browser's own <video> playback pipeline (via createMediaElementSource) instead
+   of decodeAudioData(), because decodeAudioData() often fails to demux audio straight out
+   of phone-recorded MP4/MOV containers ("Decoding failed"). Playing the file for real and
+   tapping the audio graph is far more reliable across devices. This takes roughly as long
+   as the clip's own duration to run once. */
+async function extractAudio(file) {
+  return new Promise((resolve, reject) => {
+    const video = document.createElement("video");
+    const { url, mime } = toTypedObjectUrl(file);
+    log(`🏷️ ใช้ MIME type: ${mime}`);
+    video.src = url;
+    video.playsInline = true;
+    video.volume = 1;
+    video.style.cssText = "position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0.01;";
+    document.body.appendChild(video);
+    const cleanupEl = () => { if (video.parentNode) video.parentNode.removeChild(video); };
+
+    video.addEventListener("loadedmetadata", () => {
+      let audioCtx;
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AudioCtx();
+        const source = audioCtx.createMediaElementSource(video);
+        const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+        const chunks = [];
+
+        source.connect(processor);
+        processor.connect(audioCtx.destination);
+        source.connect(audioCtx.destination);
+
+        processor.onaudioprocess = (e) => {
+          chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+        };
+
+        video.addEventListener("ended", async () => {
+          try {
+            processor.disconnect();
+            source.disconnect();
+            const total = chunks.reduce((s, c) => s + c.length, 0);
+            const merged = new Float32Array(total);
+            let offset = 0;
+            for (const c of chunks) { merged.set(c, offset); offset += c.length; }
+
+            const nativeRate = audioCtx.sampleRate;
+            await audioCtx.close();
+
+            if (total === 0) {
+              cleanupEl();
+              reject(new Error("ไม่พบเสียงในวิดีโอนี้ (อาจเป็นคลิปไม่มีเสียง)"));
+              return;
+            }
+            if (nativeRate === 16000) { cleanupEl(); resolve(merged); return; }
+
+            const offline = new OfflineAudioContext(1, Math.ceil((merged.length * 16000) / nativeRate), 16000);
+            const buf = offline.createBuffer(1, merged.length, nativeRate);
+            buf.copyToChannel(merged, 0);
+            const src = offline.createBufferSource();
+            src.buffer = buf;
+            src.connect(offline.destination);
+            src.start(0);
+            const rendered = await offline.startRendering();
+            cleanupEl();
+            resolve(rendered.getChannelData(0));
+          } catch (err) { cleanupEl(); reject(err); }
+        }, { once: true });
+
+        video.play().catch((e) => { cleanupEl(); reject(e); });
+      } catch (err) { cleanupEl(); reject(err); }
+    }, { once: true });
+
+    video.addEventListener("error", () => {
+      const codeMap = { 1: "ABORTED", 2: "NETWORK", 3: "DECODE", 4: "SRC_NOT_SUPPORTED" };
+      const err = video.error;
+      const code = err ? codeMap[err.code] || err.code : "unknown";
+      let hint = "";
+      if (code === "SRC_NOT_SUPPORTED" || code === "DECODE") {
+        hint = " — ไฟล์นี้อาจเข้ารหัสแบบ HEVC/H.265 (พบบ่อยในวิดีโอ iPhone) ซึ่งเบราว์เซอร์นี้เล่นไม่ได้ ลองแปลงไฟล์เป็น H.264 MP4 ก่อน (เช่นผ่านแอปตัดต่อ หรือส่งออกใหม่จากมือถือแบบ 'Most Compatible' ใน Settings > Camera > Formats บน iPhone)";
+      }
+      cleanupEl();
+      reject(new Error(`โหลดวิดีโอไม่สำเร็จ (extractAudio) [${code}]${hint}`));
+    }, { once: true });
+  });
+}
+
+/* ---------------- Build subtitle cues (group words per line, proportional timing) ---------------- */
+function buildCueLines(chunks, wordsPerLine) {
+  const lines = [];
+  for (const c of chunks) {
+    const words = (c.text || "").trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+    const [start, end] = c.timestamp || [0, 0];
+    const dur = Math.max((end ?? start + 1) - start, 0.3);
+    for (let i = 0; i < words.length; i += wordsPerLine) {
+      const group = words.slice(i, i + wordsPerLine);
+      const segStart = start + (dur * i) / words.length;
+      const segEnd = start + (dur * Math.min(i + wordsPerLine, words.length)) / words.length;
+      lines.push({ text: group.join(" "), start: segStart, end: segEnd });
+    }
+  }
+  return lines;
+}
+
+/* ---------------- Draw one caption frame ---------------- */
+function drawCaption(ctx, canvas, text) {
+  const fontSize = Math.max(16, Math.round(canvas.height * 0.045));
+  ctx.font = `700 ${fontSize}px 'Noto Sans Lao', sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "bottom";
+  const x = canvas.width / 2;
+  const y = canvas.height * 0.88;
+  ctx.lineJoin = "round";
+  ctx.lineWidth = fontSize * 0.2;
+  ctx.strokeStyle = "rgba(0,0,0,0.85)";
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(text, x, y);
+}
+
+/* ---------------- Burn subtitles: re-render video via canvas + MediaRecorder ---------------- */
+async function burnSubtitles(file, cues) {
+  await document.fonts.load("700 40px 'Noto Sans Lao'");
+  await document.fonts.ready;
+
+  return new Promise((resolve, reject) => {
+    const video = document.createElement("video");
+    const { url } = toTypedObjectUrl(file);
+    video.src = url;
+    video.playsInline = true;
+    // Not muted: captureStream needs a live audio pipeline in most browsers.
+    // The tab will briefly play the clip's original audio while it records the result.
+    video.volume = 1;
+    video.style.cssText = "position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0.01;";
+    document.body.appendChild(video);
+    const cleanupEl = () => { if (video.parentNode) video.parentNode.removeChild(video); };
+
+    video.addEventListener("loadedmetadata", () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth || 720;
+      canvas.height = video.videoHeight || 1280;
+      const ctx = canvas.getContext("2d");
+
+      const canvasStream = canvas.captureStream(30);
+      let audioTracks = [];
+      try {
+        const srcStream = video.captureStream ? video.captureStream() : video.mozCaptureStream();
+        audioTracks = srcStream.getAudioTracks();
+      } catch (e) { /* no audio track available, continue video-only */ }
+
+      const combined = new MediaStream([...canvasStream.getVideoTracks(), ...audioTracks]);
+      let mimeType = "video/webm;codecs=vp9,opus";
+      if (!MediaRecorder.isTypeSupported(mimeType)) mimeType = "video/webm;codecs=vp8,opus";
+      if (!MediaRecorder.isTypeSupported(mimeType)) mimeType = "video/webm";
+
+      const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 5_000_000 });
+      const chunks = [];
+      recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+      recorder.onstop = () => { cleanupEl(); resolve(new Blob(chunks, { type: "video/webm" })); };
+      recorder.onerror = (e) => { cleanupEl(); reject(e.error || new Error("MediaRecorder error")); };
+
+      function drawFrame() {
+        if (video.paused || video.ended) return;
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const t = video.currentTime;
+        const cue = cues.find((c) => t >= c.start && t <= c.end);
+        if (cue) drawCaption(ctx, canvas, cue.text);
+        if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(drawFrame);
+        else requestAnimationFrame(drawFrame);
+      }
+
+      video.addEventListener("play", () => {
+        recorder.start(250);
+        drawFrame();
+      });
+      video.addEventListener("ended", () => setTimeout(() => recorder.stop(), 250));
+
+      video.play().catch((e) => { cleanupEl(); reject(e); });
+    });
+
+    video.addEventListener("error", () => {
+      const codeMap = { 1: "ABORTED", 2: "NETWORK", 3: "DECODE", 4: "SRC_NOT_SUPPORTED" };
+      const err = video.error;
+      const code = err ? codeMap[err.code] || err.code : "unknown";
+      if (video.parentNode) video.parentNode.removeChild(video);
+      reject(new Error(`ໂຫລດວິດີໂອບໍ່ສຳເລັດ / โหลดวิดีโอไม่สำเร็จ [${code}]`));
+    }, { once: true });
+  });
+}
+
+/* ---------------- Main pipeline ---------------- */
+async function handleUpload(file) {
+  if (!state.browserOk) return;
+
+  state.videoName = file.name;
+  state.phase = "running";
+  state.logLines = [];
+  state.progress = 0;
+  state.errorMsg = null;
+  render();
+
+  try {
+    log("📂 ไฟล์: " + file.name + "  (" + (file.size / (1024 * 1024)).toFixed(1) + " MB)");
+    log("⚙️ ทำงานทั้งหมดในเบราว์เซอร์ของคุณ ไม่มีการอัปโหลดไฟล์ขึ้นเซิร์ฟเวอร์ใดๆ");
+    log(`🧭 ${navigator.userAgent}`);
+    log(`🪟 อยู่ใน iframe หรือไม่: ${window.self !== window.top ? "ใช่ (อาจถูกจำกัดสิทธิ์)" : "ไม่ใช่"}`);
+    try {
+      const probe = document.createElement("video");
+      log(`❓ file.type="${file.type || "(ไม่ระบุ)"}" canPlayType="${probe.canPlayType(file.type || "video/mp4") || "(ว่าง = เล่นไม่ได้)"}"`);
+    } catch (e) { log("⚠️ ตรวจสอบ codec ไม่สำเร็จ: " + e.message); }
+    setProgress(2);
+
+    log("🎧 กำลังแยกเสียงจากวิดีโอ (เล่นคลิปครั้งที่ 1/2 แบบเรียลไทม์เพื่อดึงเสียง)...");
+    const audioData = await extractAudio(file);
+    setProgress(8);
+
+    log("🧠 กำลังโหลดโมเดลถอดเสียง AI (Whisper) — ครั้งแรกต้องดาวน์โหลด ~150MB...");
+    const transcriber = await pipeline("automatic-speech-recognition", "Xenova/whisper-base", {
+      progress_callback: (p) => {
+        if (p.status === "progress" && p.file) {
+          logProgress(`📥 ดาวน์โหลดโมเดลถอดเสียง: ${p.file} — ${Math.round(p.progress || 0)}%`);
+        }
+      },
+    });
+    setProgress(28);
+
+    log("🗣️ กำลังถอดเสียงเป็นข้อความ...");
+    const result = await transcriber(audioData, {
+      chunk_length_s: 30,
+      stride_length_s: 5,
+      return_timestamps: true,
+    });
+    setProgress(48);
+
+    const chunks = result.chunks && result.chunks.length ? result.chunks : [{ text: result.text, timestamp: [0, 0] }];
+    const fullText = chunks.map((c) => c.text).join(" ");
+    const script = detectScript(fullText);
+    log(`🔎 ตรวจพบสคริปต์ต้นฉบับ: ${script === "lo" ? "ลาว (Lao)" : script === "th" ? "ไทย (Thai)" : "ไม่แน่ชัด — จะพยายามแปลจากอังกฤษ"}`);
+
+    let laoChunks = chunks;
+    if (script !== "lo") {
+      log("🌐 กำลังโหลดโมเดลแปลภาษา (NLLB-200) — ไฟล์ใหญ่ (~300-600MB) อาจใช้เวลาหลายนาทีในครั้งแรก...");
+      const translator = await pipeline("translation", "Xenova/nllb-200-distilled-600M", {
+        dtype: "q8",
+        progress_callback: (p) => {
+          if (p.status === "progress" && p.file) {
+            logProgress(`📥 ดาวน์โหลดโมเดลแปล: ${p.file} — ${Math.round(p.progress || 0)}%`);
+          }
+        },
+      });
+      setProgress(60);
+
+      log("🌐 กำลังแปลข้อความเป็นภาษาลาว ทีละช่วง...");
+      const srcLang = script === "th" ? "tha_Thai" : "eng_Latn";
+      laoChunks = [];
+      let done = 0;
+      for (const c of chunks) {
+        if (!c.text || !c.text.trim()) continue;
+        const out = await translator(c.text.trim(), { src_lang: srcLang, tgt_lang: "lao_Laoo" });
+        laoChunks.push({ text: out[0].translation_text, timestamp: c.timestamp });
+        done++;
+        logProgress(`🌐 แปลแล้ว ${done}/${chunks.length} ช่วง`);
+        setProgress(60 + (done / chunks.length) * 18);
+      }
+    } else {
+      log("✅ ต้นฉบับเป็นภาษาลาวอยู่แล้ว ข้ามขั้นตอนแปลภาษา");
+      setProgress(78);
+    }
+
+    const cues = buildCueLines(laoChunks, state.wordCount);
+    state.cueCount = cues.length;
+    log(`📝 สร้างซับไตเติ้ลลาวได้ ${cues.length} บรรทัด`);
+
+    log("🎬 กำลังฝังซับลงวิดีโอ (เล่นคลิปครั้งที่ 2/2 แบบเรียลไทม์เพื่อเรนเดอร์ผลลัพธ์)...");
+    const outBlob = await burnSubtitles(file, cues);
+    setProgress(98);
+
+    if (state.outputUrl) URL.revokeObjectURL(state.outputUrl);
+    state.outputUrl = URL.createObjectURL(outBlob);
+    state.outputSize = (outBlob.size / (1024 * 1024)).toFixed(1) + " MB";
+    state.outputName = file.name.replace(/\.[^.]+$/, "") + "_lao_sub.webm";
+
+    log("🎉 เสร็จสมบูรณ์! ดาวน์โหลดวิดีโอพร้อมซับไตเติ้ลลาวได้เลย");
+    setProgress(100);
+    state.phase = "done";
+    render();
+  } catch (err) {
+    console.error(err);
+    log("❌ เกิดข้อผิดพลาด: " + (err && err.message ? err.message : String(err)));
+    state.errorMsg = err && err.message ? err.message : String(err);
+    state.phase = "error";
+    render();
+  }
+}
+
+function handleReset() {
+  if (state.outputUrl) URL.revokeObjectURL(state.outputUrl);
+  state = {
+    ...state,
+    phase: "idle",
+    videoName: null,
+    logLines: [],
+    progress: 0,
+    outputUrl: null,
+    outputSize: null,
+    outputName: null,
+    cueCount: 0,
+    errorMsg: null,
+  };
+  render();
+}
+
+function setWordCount(n) {
+  state.wordCount = n;
+  render();
+}
+
+/* ---------------- Render ---------------- */
+function render() {
+  const root = document.getElementById("root");
+  let mainContent = "";
+
+  if (!state.browserOk) {
+    mainContent = `
+      <div class="relative rounded-sm p-6 text-center" style="background:#f2d9d9;border:2px solid #8b2500;box-shadow:3px 3px 0 #8b2500">
+        <div class="mx-auto mb-2" style="color:#8b2500;width:32px">${ICONS.alert(32)}</div>
+        <h2 class="text-lg font-bold mb-1" style="color:#8b2500">ບຣາວເຊີບໍ່ຮອງຮັບ</h2>
+        <p class="text-xs" style="color:#2c1a0e">
+          เบราว์เซอร์นี้ไม่รองรับการบันทึกวิดีโอในหน้าเว็บ (MediaRecorder / captureStream)
+          กรุณาเปิดด้วย Chrome, Edge หรือ Firefox เวอร์ชันล่าสุดบนคอมพิวเตอร์
+        </p>
+      </div>
+    `;
+  } else if (state.phase === "idle") {
+    const wordButtons = [2, 3, 4, 5, 6].map((n) => `
+      <button data-wc="${n}"
+        class="w-9 h-9 rounded-sm text-sm font-bold transition-all hover:scale-105 active:scale-95"
+        style="background:${state.wordCount === n ? "#8b2500" : "rgba(44,26,14,0.1)"};
+               color:${state.wordCount === n ? "#fdf6ec" : "#2c1a0e"};
+               border:${state.wordCount === n ? "2px solid #8b2500" : "1px solid rgba(44,26,14,0.2)"};
+               box-shadow:${state.wordCount === n ? "2px 2px 0 rgba(44,26,14,0.3)" : "none"};">${n}</button>
+    `).join("");
+
+    mainContent = `
+      <div class="relative" style="transform:rotate(-0.4deg)">
+        ${washiTape("#f5e6a3", -2, "width:56px;top:-8px;left:20px;")}
+        ${washiTape("#c8e6c9", 2, "width:44px;top:-8px;right:28px;")}
+        <div class="relative rounded-sm p-8 text-center" style="background:#e2d0b8;border:1px solid rgba(44,26,14,0.2);box-shadow:3px 3px 0 rgba(44,26,14,0.15)">
+          <div class="w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-4" style="background:#fdf6ec;border:2px dashed rgba(44,26,14,0.3);box-shadow:inset 0 2px 8px rgba(44,26,14,0.08)">
+            <span style="color:#8b2500">${ICONS.upload(32)}</span>
+          </div>
+          <h2 class="text-2xl font-bold mb-1" style="color:#2c1a0e">ອັບໂຫລດວິດີໂອ</h2>
+          <p class="text-sm mb-4 opacity-60" style="color:#2c1a0e">MP4 · MOV · WEBM — แนะนำคลิปสั้น (ไม่เกิน 1-2 นาที)</p>
+
+          <div class="mb-4 p-3 rounded-sm text-left" style="background:rgba(44,26,14,0.06);border:1px dashed rgba(44,26,14,0.2)">
+            <p class="text-[11px] leading-relaxed opacity-70" style="color:#2c1a0e">
+              🔒 ประมวลผลทั้งหมดในเบราว์เซอร์ ไม่มีการอัปโหลดวิดีโอขึ้นเซิร์ฟเวอร์<br/>
+              📥 ครั้งแรกต้องดาวน์โหลดโมเดล AI (Whisper ~150MB, และถ้าต้นฉบับไม่ใช่ภาษาลาว จะโหลด NLLB แปลภาษาเพิ่ม ~300-600MB)<br/>
+              ⏱️ เวลาประมวลผลขึ้นกับความยาวคลิปและสเปกเครื่อง<br/>
+              📱 วิดีโอจาก iPhone: ถ้าเจอ "โหลดวิดีโอไม่สำเร็จ" ให้ตั้งกล้องเป็น "Most Compatible" (Settings ▸ Camera ▸ Formats) แล้วถ่ายใหม่ หรือแปลงไฟล์เป็น H.264 MP4 ก่อนอัปโหลด เพราะไฟล์ HEVC เดิมหลายเบราว์เซอร์เล่นไม่ได้
+            </p>
+          </div>
+
+          <div class="mb-6 p-3 rounded-sm" style="background:rgba(44,26,14,0.06);border:1px dashed rgba(44,26,14,0.2)">
+            <p class="text-xs mb-2 opacity-60" style="color:#2c1a0e">ຄຳຕໍ່ແຖວ (ຊັບໄຕເທິນ):</p>
+            <div class="flex justify-center gap-2">${wordButtons}</div>
+            <p class="text-[10px] mt-2 opacity-50" style="color:#2c1a0e">หมายเหตุ: อักษรลาว/ไทยมักไม่เว้นวรรคระหว่างคำ ระบบแบ่งบรรทัดตามช่วงที่ AI แบ่งให้โดยประมาณ</p>
+          </div>
+
+          <button id="pickFileBtn" class="w-full py-4 rounded-sm text-lg font-bold flex items-center justify-center gap-3 transition-all hover:opacity-90 active:scale-95"
+            style="background:#8b2500;color:#fdf6ec;box-shadow:3px 3px 0 rgba(44,26,14,0.4)">
+            ${ICONS.upload(20)} ເລືອກໄຟລ໌ວິດີໂອ
+          </button>
+          <input id="fileInput" type="file" accept="video/*" class="hidden" />
+        </div>
+      </div>
+    `;
+  } else if (state.phase === "running") {
+    mainContent = `
+      <div class="relative" style="transform:rotate(0.3deg)">
+        ${washiTape("#f8c8d4", -1, "width:52px;top:-8px;left:16px;")}
+        ${washiTape("#f5e6a3", 2, "width:40px;top:-8px;right:24px;")}
+        <div class="relative rounded-sm p-6" style="background:#e2d0b8;border:2px solid #8b2500;box-shadow:3px 3px 0 #8b2500">
+          <div class="flex items-center gap-2 mb-5 px-3 py-2 rounded-sm" style="background:rgba(44,26,14,0.08)">
+            <span style="color:#8b2500">${ICONS.film(14)}</span>
+            <span class="text-sm font-bold truncate" style="color:#2c1a0e">${state.videoName}</span>
+          </div>
+
+          <div class="mb-1 flex justify-between text-xs opacity-60" style="color:#2c1a0e">
+            <span class="flex items-center gap-2">${ICONS.loader(12)} ໃສ່ຊັບໄຕເທິນລາວ...</span>
+            <span class="font-stamp" id="progressLabel">${state.progress}%</span>
+          </div>
+          <div class="w-full h-3 rounded-sm mb-4 overflow-hidden" style="background:rgba(44,26,14,0.12)">
+            <div id="progressBar" class="h-full transition-all duration-300 rounded-sm" style="width:${state.progress}%;background:linear-gradient(90deg,#8b2500,#c0392b)"></div>
+          </div>
+
+          <div id="logBox" class="space-y-1 p-3 rounded-sm overflow-y-auto" style="background:rgba(44,26,14,0.06);max-height:220px">
+            ${state.logLines.map((l) => `<div class="text-[11px] leading-relaxed opacity-80 font-stamp" style="color:#2c1a0e">${l}</div>`).join("")}
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (state.phase === "error") {
+    mainContent = `
+      <div class="space-y-4">
+        <div class="relative rounded-sm p-5 text-center" style="background:#f2d9d9;border:2px solid #8b2500;box-shadow:3px 3px 0 #8b2500">
+          <div class="mx-auto mb-2" style="color:#8b2500;width:32px">${ICONS.alert(32)}</div>
+          <h2 class="text-xl font-bold mb-1" style="color:#8b2500">ເກີດຂໍ້ຜິດພາດ</h2>
+          <p class="text-xs opacity-80" style="color:#2c1a0e">${state.errorMsg || "ไม่ทราบสาเหตุ"}</p>
+        </div>
+        <div class="relative rounded-sm p-3" style="background:#e2d0b8;border:1px solid rgba(44,26,14,0.2)">
+          <p class="text-xs font-bold mb-2 opacity-60 font-stamp" style="color:#2c1a0e">LOG (ส่งภาพนี้มาได้ถ้ายัง error)</p>
+          <div class="space-y-1 p-2 rounded-sm overflow-y-auto" style="background:rgba(44,26,14,0.06);max-height:260px">
+            ${state.logLines.map((l) => `<div class="text-[11px] leading-relaxed opacity-80 font-stamp" style="color:#2c1a0e">${l}</div>`).join("")}
+          </div>
+        </div>
+        <button id="resetBtn" class="w-full flex items-center justify-center gap-2 py-2.5 text-sm rounded-sm transition-all hover:opacity-80"
+          style="background:rgba(44,26,14,0.1);color:#6b4c35;border:1px dashed rgba(44,26,14,0.3)">
+          ${ICONS.refresh(13)} ລອງໃໝ່ອີກຄັ້ງ
+        </button>
+      </div>
+    `;
+  } else if (state.phase === "done") {
+    mainContent = `
+      <div class="space-y-4">
+        <div class="relative" style="transform:rotate(-0.3deg)">
+          ${washiTape("#c8e6c9", -2, "width:60px;top:-8px;left:16px;")}
+          ${washiTape("#f5e6a3", 1, "width:44px;top:-8px;right:20px;")}
+          <div class="relative rounded-sm p-5 text-center" style="background:#daecd8;border:2px solid #1a5c2a;box-shadow:3px 3px 0 #1a5c2a">
+            <div class="mx-auto mb-2" style="color:#1a5c2a;width:36px">${ICONS.check(36)}</div>
+            <h2 class="text-xl font-bold mb-1" style="color:#1a5c2a">ສໍາເລັດແລ້ວ!</h2>
+            <p class="text-xs opacity-70" style="color:#1a5c2a">${state.videoName} · ${state.cueCount} บรรทัดซับ · ${state.outputSize}</p>
+          </div>
+        </div>
+
+        <div class="relative" style="transform:rotate(0.2deg)">
+          ${washiTape("#c8d8f5", 1, "width:52px;top:-8px;left:20px;")}
+          <div class="relative rounded-sm p-4" style="background:#e2d0b8;border:1px solid rgba(44,26,14,0.2);box-shadow:2px 2px 4px rgba(44,26,14,0.12)">
+            <p class="text-xs font-bold mb-3 opacity-60 font-stamp" style="color:#2c1a0e">PREVIEW</p>
+            <video src="${state.outputUrl}" controls playsinline class="w-full rounded-sm mb-4" style="max-height:420px;background:#000"></video>
+            <a href="${state.outputUrl}" download="${state.outputName}"
+              class="w-full py-3 rounded-sm text-base font-bold flex items-center justify-center gap-2 transition-all hover:opacity-90 active:scale-95"
+              style="background:#8b2500;color:#fdf6ec;box-shadow:3px 3px 0 rgba(44,26,14,0.4);text-decoration:none">
+              ${ICONS.download(18)} ດາວໂຫລດ (.webm)
+            </a>
+            <p class="text-[10px] mt-2 opacity-50 text-center" style="color:#2c1a0e">
+              ไฟล์เป็น .webm (เล่นได้ในเบราว์เซอร์/VLC ทั่วไป) หากต้องการ .mp4 สำหรับอัปโหลด TikTok
+              ให้แปลงไฟล์ด้วยแอปตัดต่อ เช่น CapCut ก่อนโพสต์
+            </p>
+          </div>
+        </div>
+
+        <button id="resetBtn" class="w-full flex items-center justify-center gap-2 py-2.5 text-sm rounded-sm transition-all hover:opacity-80"
+          style="background:rgba(44,26,14,0.1);color:#6b4c35;border:1px dashed rgba(44,26,14,0.3)">
+          ${ICONS.refresh(13)} ສ້າງວິດີໂອໃໝ່ອີກຄັ້ງ
+        </button>
+      </div>
+    `;
+  }
+
+  root.innerHTML = `
+    <div class="min-h-screen w-full" style="background:#b8a48c;background-image:url('data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%274%27 height=%274%27%3E%3Crect width=%274%27 height=%274%27 fill=%27%23b8a48c%27/%3E%3Ccircle cx=%271%27 cy=%271%27 r=%270.5%27 fill=%27%23a89478%27 opacity=%270.4%27/%3E%3C/svg%3E');font-family:'Noto Sans Lao',sans-serif;">
+
+      <header class="relative px-6 pt-6 pb-5 overflow-hidden" style="background:#c8b49a">
+        <div class="absolute inset-0 pointer-events-none" style="opacity:0.06">
+          ${[...Array(7)].map((_, i) => `<div class="absolute w-full h-px" style="background:#2c1a0e;top:${i * 18}px"></div>`).join("")}
+        </div>
+        <div class="absolute top-3 right-6 border-2 px-2 py-0.5 text-[9px] uppercase tracking-widest opacity-40 font-stamp"
+          style="border-color:#8b2500;color:#8b2500;transform:rotate(3deg);border-radius:2px">AI POWERED · RUNS IN-BROWSER</div>
+        <div class="relative flex items-center gap-3">
+          <div class="w-12 h-12 flex items-center justify-center rounded-sm shrink-0"
+            style="background:#fdf6ec;border:1px solid rgba(44,26,14,0.3);box-shadow:2px 2px 0 rgba(44,26,14,0.2);transform:rotate(-2deg)">
+            <span style="color:#8b2500">${ICONS.film(22)}</span>
+          </div>
+          <div>
+            <h1 class="text-3xl font-bold leading-tight" style="color:#2c1a0e">ໃສ່ subtitle Lao</h1>
+            <p class="text-xs mt-0.5 opacity-60" style="color:#2c1a0e">AI ຖອດສຽງ + ແປພາສາ + ຝັງຊັບໄຕເທິນລາວ ຈິງ</p>
+          </div>
+        </div>
+        <div class="absolute bottom-0 left-0 w-full h-3" style="opacity:0.4;background:repeating-linear-gradient(90deg,#f5e6a3 0,#f5e6a3 40px,#f8c8d4 40px,#f8c8d4 80px)"></div>
+      </header>
+
+      <div class="max-w-xl mx-auto px-4 py-8 space-y-5">${mainContent}</div>
+
+      <footer class="px-6 py-3 text-center text-[10px] font-stamp" style="border-top:2px dashed rgba(44,26,14,0.2);color:#6b4c35;letter-spacing:0.05em">
+        ✦ LAO SUBTITLE STUDIO · AI POWERED · ພາສາລາວ 🇱🇦 · 2026 ✦
+      </footer>
+    </div>
+  `;
+
+  bindEvents();
+}
+
+function bindEvents() {
+  const pickBtn = document.getElementById("pickFileBtn");
+  const fileInput = document.getElementById("fileInput");
+  if (pickBtn && fileInput) {
+    pickBtn.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", (e) => {
+      if (e.target.files && e.target.files[0]) handleUpload(e.target.files[0]);
+    });
+  }
+  document.querySelectorAll("[data-wc]").forEach((btn) => {
+    btn.addEventListener("click", () => setWordCount(parseInt(btn.getAttribute("data-wc"), 10)));
+  });
+  const resetBtn = document.getElementById("resetBtn");
+  if (resetBtn) resetBtn.addEventListener("click", handleReset);
+}
+
+render();
+</script>
+</body>
+</html>
